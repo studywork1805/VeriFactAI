@@ -3,3 +3,4 @@ flask-login
 google-genai
 python-dotenv
 werkzeug
+gunicorn
