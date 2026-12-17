@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeriFact AI — Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-brand">
+      <div class="brand-badge small">V</div>
+      <span>VeriFact AI</span>
+    </div>
+    <div class="nav-right">
+      <span class="user-pill">Signed in as <strong>{{ username }}</strong></span>
+      <a href="{{ url_for('logout') }}" class="btn-ghost">Logout</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero-card">
+      <h1>Know the Truth. Verify with AI.</h1>
+      <p class="subtitle">Paste any news headline, article excerpt, or factual claim to verify it against live sources.</p>
+
+      <textarea id="claimInput" rows="4" placeholder="Example: The Sun rises in the East, or paste a viral news headline..."></textarea>
+
+      <div class="action-row">
+        <div class="examples">
+          <button type="button" class="chip" onclick="setExample('The Sun rises in the East.')">Sun rises in East</button>
+          <button type="button" class="chip" onclick="setExample('Narendra Modi is the Prime Minister of India.')">PM of India</button>
+          <button type="button" class="chip" onclick="setExample('Mount Everest is located in Australia.')">Mount Everest</button>
+        </div>
+        <button id="verifyBtn" class="btn-primary" onclick="verifyClaim()">Verify Claim</button>
+      </div>
+
+      <div id="loading" class="loading hidden">Analyzing claim and checking live sources...</div>
+      <div id="resultBox" class="result-card hidden"></div>
+    </section>
+
+    <section class="history-section">
+      <h2>Verification History</h2>
+      <div id="historyList" class="history-list">
+        {% if history %}
+          {% for item in history %}
+            <article class="history-card" id="history-{{ item.id }}">
+              <div class="history-top">
+                <span class="badge badge-{{ item.verdict|lower }}">{{ item.verdict }}</span>
+                <span class="meta">{{ item.confidence }}% confidence · {{ item.created_at }}</span>
+                <button class="delete-btn" onclick="deleteHistory({{ item.id }})" title="Delete">✕</button>
+              </div>
+              <p class="history-claim">{{ item.claim }}</p>
+              <p class="history-explanation">{{ item.explanation }}</p>
+              {% if item.sources %}
+                <div class="sources-row">
+                  {% for src in item.sources %}
+                    <a href="{{ src.url }}" target="_blank" rel="noopener" class="source-link">{{ src.title }}</a>
+                  {% endfor %}
+                </div>
+              {% endif %}
+            </article>
+          {% endfor %}
+        {% else %}
+          <p id="emptyMsg" class="empty-state">No verifications yet. Try verifying a claim above!</p>
+        {% endif %}
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function setExample(text) {
+      document.getElementById("claimInput").value = text;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    async function verifyClaim() {
+      const input = document.getElementById("claimInput");
+      const claim = input.value.trim();
+      if (claim.length < 5) {
+        alert("Please enter a valid claim or headline.");
+        return;
+      }
+
+      const btn = document.getElementById("verifyBtn");
+      const loading = document.getElementById("loading");
+      const resultBox = document.getElementById("resultBox");
+
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      loading.classList.remove("hidden");
+      resultBox.classList.add("hidden");
+
+      try {
+        const res = await fetch("/api/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ claim })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Verification failed");
+
+        const sourcesHtml = (data.sources || []).length
+          ? `<div class="sources-row">${data.sources.map(s =>
+              `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener" class="source-link">${escapeHtml(s.title)}</a>`
+            ).join("")}</div>`
+          : `<p class="meta">Based on established factual reasoning.</p>`;
+
+        resultBox.innerHTML = `
+          <div class="result-header">
+            <span class="badge badge-${data.verdict.toLowerCase()}">${escapeHtml(data.verdict)}</span>
+            <span class="confidence-label">Confidence: <strong>${data.confidence}%</strong></span>
+          </div>
+          <div class="confidence-bar"><div class="confidence-fill" style="width:${data.confidence}%"></div></div>
+          <p class="result-explanation">${escapeHtml(data.explanation)}</p>
+          ${sourcesHtml}
+        `;
+        resultBox.classList.remove("hidden");
+
+        // Prepend to history
+        const emptyMsg = document.getElementById("emptyMsg");
+        if (emptyMsg) emptyMsg.remove();
+
+        const historyList = document.getElementById("historyList");
+        const card = document.createElement("article");
+        card.className = "history-card";
+        card.id = `history-${data.id}`;
+        card.innerHTML = `
+          <div class="history-top">
+            <span class="badge badge-${data.verdict.toLowerCase()}">${escapeHtml(data.verdict)}</span>
+            <span class="meta">${data.confidence}% confidence · ${escapeHtml(data.created_at)}</span>
+            <button class="delete-btn" onclick="deleteHistory(${data.id})" title="Delete">✕</button>
+          </div>
+          <p class="history-claim">${escapeHtml(data.claim)}</p>
+          <p class="history-explanation">${escapeHtml(data.explanation)}</p>
+          ${sourcesHtml}
+        `;
+        historyList.prepend(card);
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Verify Claim";
+        loading.classList.add("hidden");
+      }
+    }
+
+    async function deleteHistory(id) {
+      await fetch(`/api/history/${id}`, { method: "DELETE" });
+      const el = document.getElementById(`history-${id}`);
+      if (el) el.remove();
+    }
+  </script>
+</body>
+</html>
