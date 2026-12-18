@@ -1,6 +1,7 @@
 import os
 import json
 import sqlite3
+import threading
 from datetime import datetime
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
@@ -12,14 +13,18 @@ from google.genai import types
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.getenv("SECRET_KEY", "verifact-dev-secret-key")
-DB_PATH = os.getenv("DB_PATH") or (
-    "/tmp/verifact.db" if os.getenv("VERCEL") else "verifact.db"
-)
+app.secret_key = (os.getenv("SECRET_KEY") or "verifact-dev-secret-key").strip()
+DB_PATH = (
+    os.getenv("DB_PATH")
+    or ("/tmp/verifact.db" if os.getenv("VERCEL") else "verifact.db")
+).strip()
 
 # Initialize Gemini Client
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+
+_db_init_lock = threading.Lock()
+_db_initialized = False
 
 
 # ---------------- DATABASE ----------------
@@ -58,6 +63,24 @@ def init_db():
         conn.commit()
 
 
+def ensure_db_initialized():
+    global _db_initialized
+    if _db_initialized:
+        return
+    with _db_init_lock:
+        if not _db_initialized:
+            init_db()
+            _db_initialized = True
+
+
+ensure_db_initialized()
+
+
+@app.before_request
+def _ensure_tables_before_request():
+    ensure_db_initialized()
+
+
 # ---------------- AUTH HELPER ----------------
 def login_required(f):
     @wraps(f)
@@ -74,7 +97,7 @@ def fact_check_with_ai(claim: str) -> dict:
         return {
             "verdict": "Unverified",
             "confidence": 0,
-            "explanation": "GEMINI_API_KEY is missing in your .env file. Please add it and restart the server.",
+            "explanation": "GEMINI_API_KEY is missing in your environment or .env file. Please add it and restart the server.",
             "sources": []
         }
 
@@ -83,15 +106,15 @@ def fact_check_with_ai(claim: str) -> dict:
     Analyze the user's claim, headline, or statement carefully using both established knowledge and live Google Search results when needed.
 
     Rules:
-    1. Do NOT blindly flag basic facts as false (e.g., "The Sun rises in the East" is True; "Narendra Modi is the PM of India" is True if currently accurate per search).
-    2. Classify the claim into EXACTLY one of these four verdicts:
-       - "True"
-       - "False"
-       - "Misleading"
-       - "Unverified"
-    3. Give an honest confidence score between 0 and 100.
-    4. Write a clear, concise explanation (2-4 sentences).
-    5. Return ONLY valid JSON in this exact structure (no markdown fences, no extra text):
+1. Do NOT blindly flag basic facts as false (e.g., "The Sun rises in the East" is True; "Narendra Modi is the PM of India" is True if currently accurate per search).
+2. Classify the claim into EXACTLY one of these four verdicts:
+  - "True"
+  - "False"
+  - "Misleading"
+  - "Unverified"
+3. Give an honest confidence score between 0 and 100.
+4. Write a clear, concise explanation (2-4 sentences).
+5. Return ONLY valid JSON in this exact structure (no markdown fences, no extra text):
     {
       "verdict": "True",
       "confidence": 98,
@@ -104,16 +127,19 @@ def fact_check_with_ai(claim: str) -> dict:
             model="gemini-3.5-flash-lite",
             contents=f"{system_prompt}\n\nClaim to verify:\n{claim}",
             config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
             ),
         )
 
         raw_text = (response.text or "").strip()
         # Clean markdown fences if the model includes them
         if raw_text.startswith("```"):
-            raw_text = raw_text.split("```")[1]
-            if raw_text.startswith("json"):
-                raw_text = raw_text[4:]
-            raw_text = raw_text.strip()
+            parts = raw_text.split("```")
+            if len(parts) >= 2:
+                raw_text = parts[1]
+                if raw_text.startswith("json"):
+                    raw_text = raw_text[4:]
+                raw_text = raw_text.strip()
 
         result = json.loads(raw_text)
         verdict = result.get("verdict", "Unverified")
