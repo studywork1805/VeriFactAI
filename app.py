@@ -13,7 +13,9 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "verifact-dev-secret-key")
-DB_PATH = "verifact.db"
+DB_PATH = os.getenv("DB_PATH") or (
+    "/tmp/verifact.db" if os.getenv("VERCEL") else "verifact.db"
+)
 
 # Initialize Gemini Client
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -22,6 +24,9 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # ---------------- DATABASE ----------------
 def get_db():
+    parent = os.path.dirname(DB_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
